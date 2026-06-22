@@ -1,0 +1,69 @@
+name: Build and publish fluxup
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_to_pypi:
+        description: Publish to PyPI after building
+        required: true
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    name: Build fluxup package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out Fluxup
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Test fluxup
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run ruff check src tests
+          uv run pytest -q
+
+      - name: Build fluxup distribution
+        shell: bash
+        run: uv build
+
+      - name: Upload fluxup dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: fluxup-dist
+          if-no-files-found: error
+          path: dist/
+
+  publish:
+    name: Publish fluxup to PyPI
+    needs: build
+    if: github.event_name == 'push' || github.event.inputs.publish_to_pypi == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download fluxup dist
+        uses: actions/download-artifact@v4
+        with:
+          name: fluxup-dist
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

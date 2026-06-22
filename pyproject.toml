@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fluxup"
+version = "0.1.0"
+description = "GreenPipe Flux bootstrap installer"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [
+  { name = "GreenPipe Partners" },
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: System Administrators",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: System :: Installation/Setup",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://greenpipe.partners/install"
+Repository = "https://github.com/GreenPipePartners/Fluxup"
+
+[project.scripts]
+fluxup = "fluxup.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.15.14",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
