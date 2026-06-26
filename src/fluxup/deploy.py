@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 from fluxup import __version__
 
 
-DEFAULT_VERSION = "0.1.0"
+DEFAULT_VERSION = "0.1.1"
 DEFAULT_RELEASE_ROOT = "https://greenpipe.partners/release/flux"
 DEFAULT_PUBLIC_KEY_URL = "https://greenpipe.partners/release/flux/flux-release.pub"
 DEFAULT_WORK_DIR = Path("/var/tmp/fluxup")
@@ -120,10 +120,11 @@ def apply(options: InstallOptions) -> int:
     download_dir.mkdir(parents=True, exist_ok=True)
 
     reporter.emit("manifest", "ok", "loaded FluxInstall manifest")
+    sudo_command = None
     if options.dry_run:
         reporter.emit("preflight", "ok", "dry-run selected; host mutations limited to installer dry-run")
     else:
-        ensure_unpack_tools(reporter)
+        sudo_command = ensure_unpack_tools(reporter)
 
     artifact = options.artifact or download_artifact(release, download_dir, reporter)
     verify_sha256(artifact, release["sha256"])
@@ -138,7 +139,13 @@ def apply(options: InstallOptions) -> int:
 
     command = build_installer_args(manifest, dry_run=options.dry_run)
     reporter.emit("installer", "running", "running native installer")
-    run_subprocess(command, cwd=source_dir)
+    run_native_installer(
+        command,
+        cwd=source_dir,
+        dry_run=options.dry_run,
+        reporter=reporter,
+        sudo_command=sudo_command,
+    )
     reporter.emit("installer", "ok", "native installer completed")
     return 0
 
@@ -364,21 +371,69 @@ def verify_signature_with_temp_keyring(signature: Path, artifact: Path, public_k
         )
 
 
-def ensure_unpack_tools(reporter: Reporter) -> None:
+def ensure_unpack_tools(reporter: Reporter) -> Optional[str]:
     if shutil.which("tar") and shutil.which("zstd"):
-        return
-    if hasattr(os, "geteuid") and os.geteuid() != 0:
-        raise FluxupError("tar and zstd are required; rerun with sudo so dependencies can be installed")
+        return None
+    sudo_command = None
+    if needs_elevation(dry_run=False):
+        sudo_command = request_sudo(reporter)
     distro = detect_distro_family()
     reporter.emit("bootstrap-packages", "running", "installing tar/zstd bootstrap dependencies")
     if distro == "apt":
-        run_subprocess(["apt-get", "update"])
-        run_subprocess(["apt-get", "install", "-y", "tar", "zstd", "ca-certificates", "gnupg"])
+        run_privileged_subprocess(["apt-get", "update"], sudo_command=sudo_command)
+        run_privileged_subprocess(
+            ["apt-get", "install", "-y", "tar", "zstd", "ca-certificates", "gnupg"],
+            sudo_command=sudo_command,
+        )
     elif distro == "dnf":
         manager = shutil.which("dnf") or shutil.which("yum") or "dnf"
-        run_subprocess([manager, "install", "-y", "tar", "zstd", "ca-certificates", "gnupg"])
+        run_privileged_subprocess(
+            [manager, "install", "-y", "tar", "zstd", "ca-certificates", "gnupg"],
+            sudo_command=sudo_command,
+        )
     else:
         raise FluxupError("unsupported distro for bootstrap dependency install")
+    return sudo_command
+
+
+def needs_elevation(*, dry_run: bool) -> bool:
+    return not dry_run and hasattr(os, "geteuid") and os.geteuid() != 0
+
+
+def request_sudo(reporter: Reporter) -> str:
+    sudo_command = shutil.which("sudo")
+    if not sudo_command:
+        raise FluxupError("Flux install requires root but sudo is not installed; re-run with sudo")
+    reporter.emit("elevation", "running", "Flux install requires root; requesting sudo credentials")
+    try:
+        run_subprocess([sudo_command, "-v"])
+    except FluxupError as exc:
+        raise FluxupError("sudo elevation failed; re-run with sudo or fix sudo access") from exc
+    reporter.emit("elevation", "ok", "sudo credentials accepted")
+    return sudo_command
+
+
+def run_privileged_subprocess(command: list[str], *, sudo_command: Optional[str]) -> None:
+    run_subprocess(privileged_command(command, sudo_command=sudo_command))
+
+
+def run_native_installer(
+    command: list[str],
+    *,
+    cwd: Path,
+    dry_run: bool,
+    reporter: Reporter,
+    sudo_command: Optional[str] = None,
+) -> None:
+    if needs_elevation(dry_run=dry_run):
+        sudo_command = sudo_command or request_sudo(reporter)
+    run_subprocess(privileged_command(command, sudo_command=sudo_command), cwd=cwd)
+
+
+def privileged_command(command: list[str], *, sudo_command: Optional[str]) -> list[str]:
+    if not sudo_command:
+        return command
+    return [sudo_command, *command]
 
 
 def detect_distro_family() -> str:

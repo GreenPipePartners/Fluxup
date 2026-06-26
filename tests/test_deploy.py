@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -34,15 +35,15 @@ def test_build_public_manifest_uses_greenpipe_release_urls(monkeypatch: pytest.M
     digest = "c" * 64
 
     def fake_read_url(url: str, token: str = "", *, timeout: int = 60) -> bytes:
-        assert url == "https://greenpipe.partners/release/flux/0.1.0/flux-0.1.0.tar.zst.sha256"
-        return ("%s  flux-0.1.0.tar.zst\n" % digest).encode()
+        assert url == "https://greenpipe.partners/release/flux/0.1.1/flux-0.1.1.tar.zst.sha256"
+        return ("%s  flux-0.1.1.tar.zst\n" % digest).encode()
 
     monkeypatch.setattr(deploy, "read_url", fake_read_url)
     manifest = deploy.build_public_manifest(InstallOptions())
     release = manifest["spec"]["release"]
-    assert release["artifact_url"] == "https://greenpipe.partners/release/flux/0.1.0/flux-0.1.0.tar.zst"
-    assert release["checksum_url"].endswith("flux-0.1.0.tar.zst.sha256")
-    assert release["signature_url"].endswith("flux-0.1.0.tar.zst.sig")
+    assert release["artifact_url"] == "https://greenpipe.partners/release/flux/0.1.1/flux-0.1.1.tar.zst"
+    assert release["checksum_url"].endswith("flux-0.1.1.tar.zst.sha256")
+    assert release["signature_url"].endswith("flux-0.1.1.tar.zst.sig")
     assert release["public_key_url"] == "https://greenpipe.partners/release/flux/flux-release.pub"
     assert release["sha256"] == digest
 
@@ -71,6 +72,56 @@ def test_build_installer_args_maps_manifest_to_native_installer(monkeypatch: pyt
     assert command[command.index("--web-bind") + 1] == "0.0.0.0:9000"
     assert command[command.index("--database-url") + 1] == "postgres://flux:secret@db/flux"
     assert "--skip-postgres-setup" in command
+
+
+def test_run_native_installer_requests_sudo_when_not_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[tuple[list[str], Optional[Path]]] = []
+
+    def fake_run_subprocess(command: list[str], *, cwd: Optional[Path] = None) -> None:
+        commands.append((command, cwd))
+
+    monkeypatch.setattr(deploy.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(deploy.shutil, "which", lambda name: "/usr/bin/sudo" if name == "sudo" else None)
+    monkeypatch.setattr(deploy, "run_subprocess", fake_run_subprocess)
+
+    reporter = deploy.Reporter(json_output=False, events_url="", claim_token="")
+    command = ["python3", "install/flux_installer.py", "--start"]
+
+    deploy.run_native_installer(command, cwd=tmp_path, dry_run=False, reporter=reporter)
+
+    assert commands == [
+        (["/usr/bin/sudo", "-v"], None),
+        (["/usr/bin/sudo", *command], tmp_path),
+    ]
+
+
+def test_run_native_installer_leaves_dry_run_unprivileged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[tuple[list[str], Optional[Path]]] = []
+
+    def fake_run_subprocess(command: list[str], *, cwd: Optional[Path] = None) -> None:
+        commands.append((command, cwd))
+
+    monkeypatch.setattr(deploy.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(deploy, "run_subprocess", fake_run_subprocess)
+
+    reporter = deploy.Reporter(json_output=False, events_url="", claim_token="")
+    command = ["python3", "install/flux_installer.py", "--dry-run"]
+
+    deploy.run_native_installer(command, cwd=tmp_path, dry_run=True, reporter=reporter)
+
+    assert commands == [(command, tmp_path)]
+
+
+def test_request_sudo_requires_sudo_binary(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deploy.shutil, "which", lambda _name: None)
+    reporter = deploy.Reporter(json_output=False, events_url="", claim_token="")
+
+    with pytest.raises(FluxupError, match="sudo is not installed"):
+        deploy.request_sudo(reporter)
 
 
 def test_cli_plan_accepts_local_manifest(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
